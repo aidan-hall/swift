@@ -1,0 +1,94 @@
+// RUN: %target-sil-opt -enable-sil-verify-all -loop-unroll -opt-mode=size %s | %FileCheck %s --check-prefixes=CHECK,SIZE
+// RUN: %target-sil-opt -enable-sil-verify-all -loop-unroll %s | %FileCheck %s --check-prefixes=CHECK,SPEED
+
+// rdar://194531017: At -Osize, only unroll loops whose counted exit is the
+// latch.
+
+sil_stage canonical
+
+import Builtin
+
+sil @pred : $@convention(thin) () -> Builtin.Int1
+
+// The counted exit is in the header.
+// CHECK-LABEL: sil [ossa] @header_exit :
+// SIZE-COUNT-1:  apply
+// SIZE-NOT:      apply
+// SPEED-COUNT-3: apply
+// SPEED-NOT:     apply
+// CHECK-LABEL: } // end sil function 'header_exit'
+sil [ossa] @header_exit : $@convention(thin) () -> () {
+bb0:
+  %0 = integer_literal $Builtin.Word, 0
+  %1 = integer_literal $Builtin.Word, 1
+  %2 = integer_literal $Builtin.Word, 3
+  %3 = function_ref @pred : $@convention(thin) () -> Builtin.Int1
+  br bb1(%0 : $Builtin.Word)
+
+bb1(%5 : $Builtin.Word):
+  %6 = builtin "cmp_eq_Word"(%5 : $Builtin.Word, %2 : $Builtin.Word) : $Builtin.Int1
+  cond_br %6, bb3, bb2
+
+bb2:
+  %8 = apply %3() : $@convention(thin) () -> Builtin.Int1
+  %9 = builtin "add_Word"(%5 : $Builtin.Word, %1 : $Builtin.Word) : $Builtin.Word
+  br bb1(%9 : $Builtin.Word)
+
+bb3:
+  %11 = tuple ()
+  return %11 : $()
+}
+
+// The optimization mode of the function takes precedence.
+// CHECK-LABEL: sil [Osize] [ossa] @header_exit_osize_function :
+// CHECK-COUNT-1: apply
+// CHECK-NOT:     apply
+// CHECK-LABEL: } // end sil function 'header_exit_osize_function'
+sil [Osize] [ossa] @header_exit_osize_function : $@convention(thin) () -> () {
+bb0:
+  %0 = integer_literal $Builtin.Word, 0
+  %1 = integer_literal $Builtin.Word, 1
+  %2 = integer_literal $Builtin.Word, 3
+  %3 = function_ref @pred : $@convention(thin) () -> Builtin.Int1
+  br bb1(%0 : $Builtin.Word)
+
+bb1(%5 : $Builtin.Word):
+  %6 = builtin "cmp_eq_Word"(%5 : $Builtin.Word, %2 : $Builtin.Word) : $Builtin.Int1
+  cond_br %6, bb3, bb2
+
+bb2:
+  %8 = apply %3() : $@convention(thin) () -> Builtin.Int1
+  %9 = builtin "add_Word"(%5 : $Builtin.Word, %1 : $Builtin.Word) : $Builtin.Word
+  br bb1(%9 : $Builtin.Word)
+
+bb3:
+  %11 = tuple ()
+  return %11 : $()
+}
+
+// The counted exit is the latch, so the loop is unrolled in both modes.
+// CHECK-LABEL: sil [ossa] @latch_exit :
+// CHECK-COUNT-3: apply
+// CHECK-NOT:     apply
+// CHECK-LABEL: } // end sil function 'latch_exit'
+sil [ossa] @latch_exit : $@convention(thin) () -> () {
+bb0:
+  %0 = integer_literal $Builtin.Word, 0
+  %1 = integer_literal $Builtin.Word, 1
+  %2 = integer_literal $Builtin.Word, 3
+  %3 = function_ref @pred : $@convention(thin) () -> Builtin.Int1
+  br bb1(%0 : $Builtin.Word)
+
+bb1(%5 : $Builtin.Word):
+  %6 = apply %3() : $@convention(thin) () -> Builtin.Int1
+  %7 = builtin "add_Word"(%5 : $Builtin.Word, %1 : $Builtin.Word) : $Builtin.Word
+  %8 = builtin "cmp_eq_Word"(%7 : $Builtin.Word, %2 : $Builtin.Word) : $Builtin.Int1
+  cond_br %8, bb3, bb2
+
+bb2:
+  br bb1(%7 : $Builtin.Word)
+
+bb3:
+  %11 = tuple ()
+  return %11 : $()
+}

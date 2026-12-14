@@ -965,6 +965,40 @@ static bool unrollLoop(UnrollRegion &Region, SILBasicBlock *Preheader,
   return true;
 }
 
+/// FIXME: Temporary workaround for a code size and compile time regression at
+/// -Osize (rdar://194531017).
+///
+/// Like getMaxLoopTripCount, but only for the loop shapes where the counted
+/// exit is the latch (or its single predecessor if the backedge is split), and
+/// compares the counter after incrementing. Allowing other exits makes most
+/// `for-in` loops over a constant number of elements unrollable. Unrolling can
+/// shrink a function enough that it gets inlined at many more call sites, which
+/// increases code size overall.
+///
+/// TODO: Make the cost heuristics account for inlining and -Osize, then use
+/// getMaxLoopTripCount for all loops.
+static std::optional<CountedLoopExit>
+getMaxLoopTripCountAtLatch(SILLoop *Loop, SILBasicBlock *Preheader,
+                           SILBasicBlock *Header, SILBasicBlock *Latch) {
+  // Skip a split backedge.
+  SILBasicBlock *Exiting = Latch;
+  if (!Loop->isLoopExiting(Exiting) &&
+      !(Exiting = Exiting->getSinglePredecessorBlock()))
+    return std::nullopt;
+  if (!Loop->isLoopExiting(Exiting))
+    return std::nullopt;
+
+  // Don't allow the exit condition to compare the header argument.
+  if (auto *CondBr = dyn_cast<CondBranchInst>(Exiting->getTerminator()))
+    if (auto *Cmp = dyn_cast<BuiltinInst>(CondBr->getCondition()))
+      if (Cmp->getNumOperands() > 0 &&
+          isa<SILPhiArgument>(Cmp->getArguments()[0]))
+        return std::nullopt;
+
+  return getMaxLoopTripCountBoundedByExitingBlock(Loop, Preheader, Header,
+                                                  Latch, Exiting);
+}
+
 /// Try to fully unroll the loop if we can determine the trip count and the trip
 /// count is below a threshold.
 static bool tryToUnrollLoop(SILLoop *Loop, IsSelfRecursiveAnalysis *SRA,
@@ -983,8 +1017,16 @@ static bool tryToUnrollLoop(SILLoop *Loop, IsSelfRecursiveAnalysis *SRA,
 
   auto *Header = Loop->getHeader();
 
+  // At -Osize, keep using the old logic for determining the maximum trip count,
+  // to avoid significant code size regressions on 32-bit platforms. See
+  // getMaxLoopTripCountAtLatch.
+  bool restrictToLatchExit =
+      Header->getParent()->getEffectiveOptimizationMode() ==
+          OptimizationMode::ForSize;
   std::optional<CountedLoopExit> CountedExit =
-      getMaxLoopTripCount(Loop, Preheader, Header, Latch, DT);
+      restrictToLatchExit
+          ? getMaxLoopTripCountAtLatch(Loop, Preheader, Header, Latch)
+          : getMaxLoopTripCount(Loop, Preheader, Header, Latch, DT);
   if (!CountedExit) {
     LLVM_DEBUG(llvm::dbgs() << "Not unrolling, did not find trip count\n");
     return false;
